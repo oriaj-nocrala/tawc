@@ -164,8 +164,148 @@ link-time dependency, and `personality(READ_IMPLIES_EXEC)` before loading.
 
 ## Buffer Sharing via AHardwareBuffer
 
-Android's native cross-process GPU buffer primitive. Stock drivers don't support dmabuf
-extensions (`VK_EXT_external_memory_dma_buf`, `EGL_EXT_image_dma_buf_import`).
+Android's native cross-process GPU buffer primitive, and the path every shipped backend
+uses.
+
+**Correction (2026-09-02): the vendor driver does support dmabuf import.** This section
+used to say stock drivers don't. What hides it is Android's `libEGL.so` (META-EGL), which
+filters the driver's `EGL_EXTENSIONS` against a whitelist -- and libhybris loads that
+wrapper, not the driver. `strings -a /vendor/lib64/egl/mt6879/libGLES_mali.so` has
+`EGL_EXT_image_dma_buf_import` and `..._modifiers`; `eglinfo` through libhybris did not.
+
+`hybris_dlopen_gl_driver()` (libhybris fork, `hybris/common/hooks.c`) closes that gap:
+set `LIBEGL`/`LIBGLESV2` to the blob's soname and libhybris opens it in bionic's `sphal`
+namespace, the one Android's own EGL loader uses for vendor drivers. Verified on the
+Motorola Edge 40 Neo (Mali-G610):
+
+```sh
+LIBEGL=libGLES_mali.so LIBGLESV2=libGLES_mali.so eglinfo
+# EGL vendor string: ARM
+# EGL version string: 1.4 Valhall-"r32p1-01eac0"
+# ... EGL_EXT_image_dma_buf_import, EGL_EXT_image_dma_buf_import_modifiers ...
+```
+
+Unset, behaviour is unchanged (META-EGL, no dmabuf) -- verified, and the 12 libhybris
+integration tests still pass.
+
+**The import works.** `tests/apps/tawc-dmabuf-test` (run it with `LIBEGL=libGLES_mali.so
+LIBGLESV2=libGLES_mali.so`) allocates through gralloc, imports the buffer's dmabuf with
+`eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)`, binds it to a `GL_TEXTURE_2D`, and checks the
+pixels both ways. On the Motorola Edge 40 Neo (Mali-G610, Valhall r32p1):
+
+- `eglQueryDmaBufFormatsEXT` returns **39 formats**, with a full ARM AFBC modifier list for
+  the packed 32/16-bit ones -- a real table, not a stub.
+- Import succeeds with the **implicit** modifier, the image is FBO-complete, a CPU-written
+  pattern reads back byte-exact through the GPU, and a `glClear` through the GPU is visible
+  in gralloc's CPU mapping. **Zero-copy in both directions.**
+- gralloc's RGBA_8888 allocations are **linear**, AFBC not in play: with CPU usage flags
+  (0x333) stride is 64 px / 16 KB; with `HW_TEXTURE|HW_RENDER` alone (0x300) gralloc widens
+  to 128 px / 68 KB but the linear readback still matches. A buffer the GPU *renders into as
+  a swapchain image* was not tested and may still be compressed.
+- **The pixel dmabuf is not `data[0]`.** On this MediaTek gralloc the handle is
+  `numFds=3`: `data[0]` is `anon_inode:gralloc_extra` (metadata, `lseek` fails), `data[1]`
+  is `/dmabuf:Gralloc` (the pixels), `data[2]` is an ashmem region. Pick the fd by reading
+  `/proc/self/fd/<n>`, not by position. `compositor/src/ahb_export.rs:106` hardcodes
+  `data[0]` and comments that the other fds are "gralloc bookkeeping, not memory" -- that
+  is wrong here, though it was checked for `hybris_gralloc_allocate`, not for
+  `AHardwareBuffer_allocate`, and only the gfxstream/kumquat path uses it. The shipped
+  `android_wlegl` path is unaffected: `compositor/native/wlegl_import.c` passes the whole
+  handle to `AHardwareBuffer_createFromHandle`.
+
+**Losing `EGL_ANDROID_get_native_client_buffer` costs nothing.** It is dropped from the
+extension string (the two lists differ both ways, 45 vs 38 entries; the blob also adds
+`EGL_ANDROID_image_crop` and `EGL_ARM_*`), but the only caller is
+`compositor/src/gl_import.rs`, which runs on Android's own libEGL, not libhybris.
+`EGL_HYBRIS_*` and `EGL_WL_bind_wayland_display` survive because libhybris appends them
+itself. Verified: `weston-simple-egl` under the override renders through android_wlegl --
+`surfaces_wlegl=1 surfaces_shm=0`, import counters advancing, frames climbing.
+
+Nothing consumes this yet -- AHB stays the shipped path -- but it reopens Zink (see
+[xwayland.md](xwayland.md) "V2") and honest `zwp_linux_dmabuf_v1` support.
+
+`VK_EXT_external_memory_dma_buf` has not been re-checked and may be filtered the same way.
+
+**Follow-up (2026-09-02): the app can import a dmabuf too, and needs none of the
+above to do it.** The correction block reads as if META-EGL's filtering is what
+stops the *compositor* -- tawc is an ordinary Android app on Android's `libEGL.so`,
+so the reasoning went, it cannot import. That is wrong. META-EGL filters the
+extension *string* and nothing else: `eglGetProcAddress` still hands back the
+driver's entry points, and they work.
+
+Measured with `tests/apps/tawc-app-egl-probe`, an NDK binary staged as a jniLib and
+run through the exec broker so it inherits the app's uid and
+`untrusted_app:s0:c134,...` domain -- the real compositor context, not `shell`:
+
+- `EGL_EXT_image_dma_buf_import` and `..._modifiers` are both absent from
+  `eglQueryString(EGL_EXTENSIONS)`, exactly as `dumpsys SurfaceFlinger` says.
+- `eglGetProcAddress` nevertheless resolves `eglCreateImageKHR`,
+  `eglDestroyImageKHR`, `glEGLImageTargetTexture2DOES`,
+  `eglQueryDmaBufFormatsEXT` and `eglQueryDmaBufModifiersEXT`. They are live
+  forwarders, not stubs: `eglQueryDmaBufFormatsEXT` returns the same **39 formats**
+  seen through the blob, and `eglQueryDmaBufModifiersEXT(ABGR8888)` returns **33
+  modifiers** -- LINEAR plus the ARM AFBC set (vendor byte `0x08`, 16x16 and 32x8
+  block sizes, SPARSE/SPLIT/YTR/TILED/SC combinations).
+- `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` on a gralloc buffer's pixel dmabuf
+  succeeds with the implicit modifier, the image is FBO-complete, and a
+  CPU-written pattern reads back byte-exact through the GPU. **Zero-copy.**
+- The same holds **across processes**, which is the shape `zwp_linux_dmabuf_v1`
+  actually uses: a separately exec'd process allocates through gralloc, writes a
+  pattern, passes the dmabuf over `SCM_RIGHTS`, and the app imports and samples it
+  byte-exact. (It must be a fresh exec, not a `fork` -- gralloc allocates over
+  binder, which does not survive `fork` in a process that has already used it.)
+
+So the compositor needs no unfiltered driver, no second EGL stack, and no
+`android_wlegl` side channel to consume dmabufs. Just do not trust the extension
+string; probe `eglGetProcAddress` instead.
+
+The sphal route still works, for what it is worth: `libdl_android.so` ->
+`android_get_exported_namespace("sphal")` -> `android_dlopen_ext` loads the blob in
+the app process, and its EGLDisplay initializes alongside Android's without either
+breaking. But note where `android_get_exported_namespace` lives -- **not `libdl.so`**
+(which on Android 15 exports only `android_dlopen_ext` and plain dlfcn) but
+`libdl_android.so`, under the `LIBDL_ANDROID` version. `libdl_android.so` is *not* in
+`/system/etc/public.libraries.txt`, so this works from a fork-exec'd binary (which
+gets linkerconfig's `[system]` section -- `dir.system = /data`) and would **not** work
+from `libcompositor.so`, which lives in the app's classloader namespace. Moot now,
+recorded so it is not re-derived.
+
+The probe also re-confirms the `native_handle_t` layout from the NDK side, for
+`AHardwareBuffer_allocate` in the app process rather than through libhybris gralloc:
+`data[0]` is `anon_inode:gralloc_extra`, `data[1]` is `/dmabuf:Gralloc`, `data[2]` is
+ashmem. See `issues/ahb-export-picks-the-wrong-native-handle-fd.md`.
+
+**What consumes it.** tawc advertises `zwp_linux_dmabuf_v1` (version 5) off the back
+of this -- `compositor/src/dmabuf.rs`, with the format/modifier table read from the
+driver via `EGLDisplay::dmabuf_texture_formats()`. Making smithay see the capability
+took a fork change: `EGLExtensions::from_display` decided `has_import_dmabuf` from the
+extension string alone, so it disabled dmabuf import here. It now falls back, on
+Android only, to a *functional* probe -- call `eglQueryDmaBufFormatsEXT` and require a
+non-empty list. A pointer check would not do: `eglGetProcAddress` may legally return
+non-null for functions the driver does not implement, so "the symbol resolves" is not
+evidence, while "the driver enumerated 39 formats" is.
+
+**Measured end to end (2026-09-02, Motorola Edge 40 Neo.)**
+`tests/apps/tawc-dmabuf-client-test` allocates through libhybris gralloc, fills a solid
+colour through the CPU mapping, and submits the buffer over
+`zwp_linux_buffer_params_v1`. The compositor answers `created` on the first candidate
+modifier (`DRM_FORMAT_MOD_LINEAR`), counts the surface as `surfaces_dmabuf` in
+query-state, and the window's centre pixel reads back as exactly the fill colour --
+so the buffer is not merely accepted, it is *sampled correctly*. 653 frame callbacks in
+12 s. Guarded by `dmabuf::test_gralloc_buffer_round_trips_through_linux_dmabuf`. The
+client binds the global at v3 on purpose: the format/modifier events stop there, and
+v4+ would need a feedback format-table parser for no extra coverage. It reports 310
+format events and 34 modifiers for `ABGR8888`.
+
+The remaining gap is not import but *allocation*. `zwp_linux_dmabuf_feedback_v1`
+carries a `main_device` `dev_t` for clients to allocate on, and this phone has no
+render node -- `/dev/dri/` is just `card0`, `system:system 0660`, unopenable by an
+app (re-measured from the app's own uid and `untrusted_app` domain). tawc reports
+`card0` so the failure is a readable permission error rather than a mystery, but a
+client that allocates through GBM (Firefox, Xwayland GLAMOR, nested KWin) still has
+nothing to open: `weston-simple-dmabuf-egl` dies with `Failed to open drm render node
+/dev/dri/renderD128`, and Firefox's own probe agrees (`vaapitest: failed to open
+renderDeviceFD`). Going through gralloc, as the test client does, is the only route to
+a dmabuf here. See plans/dmabuf-v1-and-nested-kwin.md.
 
 Buffer sharing path (post-libhybris-migration):
 1. Client's libhybris allocates a gralloc buffer via the AHB backend

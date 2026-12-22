@@ -182,10 +182,24 @@ that's a separate fight.
 **Update (May 2026):** the framing of both paths above was misleading.
 (2)'s `EGL_EXT_image_dma_buf_import` doesn't work on Android vendor
 EGL (confirmed in `notes/gpu-strategy.md` and `notes/xwayland.md`),
-ruling out honest dmabuf-v1 client support. (1)'s "send the dmabuf
+ruling out honest dmabuf-v1 client support.
+**Correction (2026-09-02):** that "confirmed" was doc-reading, not a
+test, and it is wrong -- the vendor driver advertises the extension
+once libhybris loads it directly instead of through Android's
+META-EGL wrapper. See `notes/gpu-strategy.md`. It does not change the
+WSI design below (swapchain images need no fd at all), but (2) is no
+longer ruled out on principle. (1)'s "send the dmabuf
 fd back to the chroot" is right for *host-visible* memory: the AHB's
-`native_handle_t.data[0]` is the backing gralloc dmabuf and the
-chroot mmaps it for CPU access. **Swapchain images don't need a
+`native_handle_t` carries the backing gralloc dmabuf and the
+chroot mmaps it for CPU access. It is **not always `data[0]`**:
+on the Edge 40 Neo's MediaTek gralloc `data[0]` is a metadata
+anon_inode and the pixels live in `data[1]` -- see
+`notes/gpu-strategy.md`. `compositor/src/ahb_export.rs:106` still
+assumes `data[0]` -- see
+`issues/ahb-export-picks-the-wrong-native-handle-fd.md`. And (2) is now
+not merely un-ruled-out but demonstrated: the compositor imports dmabufs
+through Android's own libEGL, no libhybris involved (gpu-strategy.md,
+"Follow-up (2026-09-02)"). **Swapchain images don't need a
 fd at all** — they're DEVICE_LOCAL, the chroot never reads or
 writes them — so the WSI path is split off from the dmabuf-fd path
 entirely. The chroot ships only a u32 `colorbuffer_id` over a

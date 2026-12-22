@@ -7,6 +7,7 @@ design, build, and operational notes in [`../notes/`](../notes/).
 - [alarm-package-bootstrap.md](alarm-package-bootstrap.md) - packages bootstrap flavor for Arch Linux ARM (pacman as the workspace guest, per-package sigs against the shipped build-system key; smaller install, weaker index trust than Debian's — documented).
 - [ando-am.md](ando-am.md) - termux-am-style in-app `am` behind broker interception of `ando am`, so unrooted guests can launch activities/broadcasts/services.
 - [audio.md](audio.md) - planned PipeWire/PulseAudio bridge to Android audio.
+- [dmabuf-v1-and-nested-kwin.md](dmabuf-v1-and-nested-kwin.md) - advertise `zwp_linux_dmabuf_v1` in tawc now that the vendor driver's dmabuf import is proven working, then use it to make nested KWin's silent software fallback state its actual requirements.
 - [f-droid.md](f-droid.md) - publish on F-Droid: verified current state, repo fixes (tarball checksums, toolchain pins), fastlane metadata, fdroiddata recipe; human-only steps (store copy, MR, reviewer contact) explicitly marked.
 - [clipboard-paste-focus-gate.md](clipboard-paste-focus-gate.md) - only serve the Android clipboard to the focused client; today any X11 client on the shared Xwayland can read it.
 - [gfxstream-bridge-remaining-work.md](gfxstream-bridge-remaining-work.md) - remaining GL/GLES and x86_64 AVD work for the gfxstream bridge backend.

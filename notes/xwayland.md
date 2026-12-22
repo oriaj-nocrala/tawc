@@ -984,6 +984,12 @@ The parked glibc-built Xwayland approach was dropped; see "Why bionic" above.
   from the compositor; bionic Android EGL has no
   `EGL_EXT_image_dma_buf_import` to import what Mesa-Zink would emit.
   Mesa is also ~17 MB unstripped. Build wiring deleted.
+  **The blocker was wrong (2026-09-02):** the Mali blob does advertise
+  `EGL_EXT_image_dma_buf_import`; Android's META-EGL wrapper was
+  filtering it out of the string libhybris saw. See
+  [gpu-strategy.md](gpu-strategy.md) "Buffer Sharing via
+  AHardwareBuffer" for the `LIBEGL=`/`sphal` path that exposes it.
+  Whether GLAMOR then works is untested -- the size argument stands.
 - **V3 (bionic + libhybris-loaded-into-server).** Loading libhybris
   into the X server itself for a server-side EGL context (the path
   Phase 3 would take if we ever do server-side GL). Larger unknowns

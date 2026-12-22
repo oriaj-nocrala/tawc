@@ -38,6 +38,7 @@ prerequisites are. As of writing the modules are:
 | `libhybris`     | `libhybris` | TLS / bionic-linker regressions plus every "X renders via hardware buffers through libhybris" smoke — `weston-simple-egl`, `vkcube`, GTK3/4, Firefox, supertuxkart, plus `vulkaninfo`/`eglinfo` sanity. Skipped by the runner on x86 devices. |
 | `libhybris_zink` | `libhybris-zink` | Representative libhybris+Zink coverage: Vulkan still through libhybris, EGL renderer must be Zink rather than llvmpipe, GTK4 should land as AHB when a capable device exists. Currently hardware-blocked on our Vulkan 1.1 Adreno devices; see [libhybris-zink.md](libhybris-zink.md). Skipped by the runner on x86 devices. |
 | `gfxstream`     | `gfxstream` | Experimental bridge-backend coverage plus an `eglinfo` software-fallback guard. Vulkan-native `vkcube` works today on physical devices; GL/EGL app tests are gated on the remaining Zink-on-gfxstream work in [gfxstream-bridge.md](gfxstream-bridge.md). Surface ignored cases with `cargo test -- --ignored`. Skipped by the runner on emulator targets. |
+| `dmabuf`        | `libhybris` | `zwp_linux_dmabuf_v1`: the global's presence and version, the nested-KWin globals from f28a8b4, and a gralloc buffer round-tripped through `zwp_linux_buffer_params_v1` down to a centre-pixel colour check. Needs libhybris gralloc, so skipped on x86 devices. |
 | `cpu_graphics`  | `cpu`       | Backend-agnostic SHM paths under software-only rendering: `weston-simple-shm`, GTK3 with `GDK_GL=disabled`, GTK4 with `GSK_RENDERER=cairo`, plus an `eglinfo` llvmpipe/swrast sanity. |
 | `xwayland`      | mixed       | Anything that drives the bionic-built Xwayland binary. Pure-X11 SHM smoke uses `cpu` and runs on x86; TAWC-DRI AHB round-trips and libhybris's X11 EGL plugin use `libhybris` and are skipped on x86 devices. |
 | `text_input`    | `cpu`       | wayland-debug-app text-input-v3, wl_keyboard, clipboard, and cursor-tap coverage. Buffer type is irrelevant. |
@@ -117,6 +118,21 @@ TAWC_DEBUG:TOUCH_DOWN:<id>:<x>:<y>:<active>
 | `text-input-no-surrounding` | Text-input client that never sends surrounding text |
 | `touch` / `subsurface` / `popup` | Touch routing scenes |
 | `clipboard-copy` / `clipboard-copy-double` / `clipboard-paste` | Wayland/Android clipboard bridge probes (`-double` replays GTK3's set-twice-with-SAVE_TARGETS copy) |
+
+Two test programs in `tests/apps/` are not rootfs Wayland clients:
+
+- `tawc-globals-test` — lists the compositor's registry globals and, given
+  `<interface>:<minversion>` arguments, exits non-zero if any is missing or
+  too old. Drives `tests/integration/tests/dmabuf.rs`.
+- `tawc-dmabuf-client-test` — allocates through libhybris gralloc and submits the
+  buffer over `zwp_linux_dmabuf_v1`, then holds it on screen so the harness can
+  query state and screencap. The only dmabuf producer that works on a device with
+  no DRM render node; every GBM client dies on `/dev/dri/renderD128`. aarch64 only.
+- `tawc-app-egl-probe` — NDK-built, runs on Android's own EGL rather than in
+  the rootfs. Not deployed to the rootfs and not run by the suite: stage it as
+  a jniLib and exec it through the broker so it inherits the app's uid and
+  `untrusted_app` domain. See the header comment in its source, and step 0 of
+  `plans/dmabuf-v1-and-nested-kwin.md`.
 
 ### Building
 
