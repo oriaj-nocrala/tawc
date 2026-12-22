@@ -16,3 +16,7 @@
 !gfxstream-patches/**
 !rutabaga-patches/
 !rutabaga-patches/**
+!smithay-patches/
+!smithay-patches/**
+!libhybris-patches/
+!libhybris-patches/**

@@ -1,0 +1,141 @@
+diff --git a/hybris/common/hooks.c b/hybris/common/hooks.c
+index a73973b..d7ca316 100644
+--- a/hybris/common/hooks.c
++++ b/hybris/common/hooks.c
+@@ -4195,6 +4195,63 @@ void* android_dlopen_ext(const char* filename, int flag, const void* extinfo)
+     return _android_dlopen_ext(filename, flag, extinfo);
+ }
+ 
++struct android_namespace_t;
++struct android_namespace_t* android_get_exported_namespace(const char* name);
++
++/* Mirrors bionic's android_dlextinfo (bionic/libc/include/android/dlext.h);
++ * libhybris installs no public copy of that header, and android_dlopen_ext()
++ * above takes extinfo as an opaque pointer. */
++#define HYBRIS_DLEXT_USE_NAMESPACE 0x200
++struct hybris_dlextinfo {
++    uint64_t  flags;
++    void     *reserved_addr;
++    size_t    reserved_size;
++    int       relro_fd;
++    int       library_fd;
++    int64_t   library_fd_offset;
++    void     *library_namespace;
++};
++
++void* hybris_dlopen_gl_driver(const char* env_name, const char* fallback, int flag)
++{
++    const char* name = getenv(env_name);
++    struct android_namespace_t* sphal;
++    void* handle;
++
++    /* Unset: the stock name (libEGL.so, libGLESv2.so) is a /system library,
++     * which belongs in the default namespace. */
++    if (name == NULL) {
++        return android_dlopen(fallback, flag);
++    }
++
++    /* Set: usually the vendor driver itself, opened directly to bypass
++     * Android's libEGL loader -- that loader filters the driver's
++     * EGL_EXTENSIONS string against a whitelist, hiding extensions the blob
++     * does implement (EGL_EXT_image_dma_buf_import{,_modifiers} on Mali, for
++     * one). The blob lives in /vendor/${LIB}/egl, which the default namespace
++     * does not permit, so a plain android_dlopen() fails with "not accessible
++     * for the namespace (default)". Android's own EGL loader (frameworks/
++     * native, opengl/libs/EGL/Loader.cpp) opens vendor drivers in the "sphal"
++     * namespace, whose permitted paths cover /vendor/${LIB}; do the same, and
++     * fall back to the default namespace for a name that isn't a vendor
++     * library (or a linker with no namespace support). */
++    sphal = android_get_exported_namespace("sphal");
++    if (sphal != NULL) {
++        struct hybris_dlextinfo extinfo;
++
++        memset(&extinfo, 0, sizeof(extinfo));
++        extinfo.flags = HYBRIS_DLEXT_USE_NAMESPACE;
++        extinfo.library_namespace = sphal;
++
++        handle = android_dlopen_ext(name, flag, &extinfo);
++        if (handle != NULL) {
++            return handle;
++        }
++    }
++
++    return android_dlopen(name, flag);
++}
++
+ void android_set_application_target_sdk_version(uint32_t target)
+ {
+     ENSURE_LINKER_IS_LOADED();
+diff --git a/hybris/egl/egl.c b/hybris/egl/egl.c
+index c31d1ff..f6b143c 100644
+--- a/hybris/egl/egl.c
++++ b/hybris/egl/egl.c
+@@ -36,6 +36,7 @@
+ 
+ 
+ #include <hybris/common/binding.h>
++#include <hybris/common/dlfcn.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -83,8 +84,8 @@ static __eglMustCastToProperFunctionPointerType (*_eglGetProcAddress)(const char
+ 
+ static void _init_androidegl()
+ {
+-	egl_handle = (void *) android_dlopen(getenv("LIBEGL") ? getenv("LIBEGL") : "libEGL.so", RTLD_LAZY);
+-	glesv2_handle = (void *) android_dlopen(getenv("LIBGLESV2") ? getenv("LIBGLESV2") : "libGLESv2.so", RTLD_LAZY);
++	egl_handle = hybris_dlopen_gl_driver("LIBEGL", "libEGL.so", RTLD_LAZY);
++	glesv2_handle = hybris_dlopen_gl_driver("LIBGLESV2", "libGLESv2.so", RTLD_LAZY);
+ }
+ 
+ static inline void hybris_egl_initialize()
+diff --git a/hybris/glesv2/glesv2.c b/hybris/glesv2/glesv2.c
+index f81fed2..007bf4e 100644
+--- a/hybris/glesv2/glesv2.c
++++ b/hybris/glesv2/glesv2.c
+@@ -27,11 +27,21 @@
+ #include <stdlib.h>
+ 
+ #include <hybris/common/binding.h>
++#include <hybris/common/dlfcn.h>
+ 
+ #include "../egl/ws.h"
+ 
+-// Android always uses libGLESv2.so for both OpenGL ES 2.0 and OpenGL ES 3.x
+-HYBRIS_LIBRARY_INITIALIZE(glesv2, getenv("LIBGLESV2") ? getenv("LIBGLESV2") : "libGLESv2.so");
++// Android always uses libGLESv2.so for both OpenGL ES 2.0 and OpenGL ES 3.x.
++// Hand-rolled rather than HYBRIS_LIBRARY_INITIALIZE: that macro opens the
++// library in the default namespace, which cannot reach a vendor driver named
++// by $LIBGLESV2. libEGL.so opens the same driver via the sphal namespace, and
++// the two have to agree -- a second load of the same blob in the default
++// namespace fails, and the process dies on the first missing entry point.
++void *glesv2_handle;
++void hybris_glesv2_initialize()
++{
++	glesv2_handle = hybris_dlopen_gl_driver("LIBGLESV2", "libGLESv2.so", RTLD_LAZY);
++}
+ 
+ HYBRIS_IMPLEMENT_VOID_FUNCTION1(glesv2, glActiveTexture, GLenum);
+ HYBRIS_IMPLEMENT_VOID_FUNCTION2(glesv2, glAttachShader, GLuint, GLuint);
+diff --git a/hybris/include/hybris/common/dlfcn.h b/hybris/include/hybris/common/dlfcn.h
+index 7d0491f..b2902f7 100644
+--- a/hybris/include/hybris/common/dlfcn.h
++++ b/hybris/include/hybris/common/dlfcn.h
+@@ -23,6 +23,17 @@ extern "C" {
+ #endif
+ 
+ void *hybris_dlopen(const char *filename, int flag);
++
++/**
++ * Open a GL driver named by the environment variable @env_name, or
++ * @fallback when it is unset.
++ *
++ * An explicitly named driver is opened in bionic's "sphal" namespace,
++ * the one Android's own EGL loader uses for vendor drivers, so that
++ * pointing LIBEGL/LIBGLESV2 straight at /vendor/${LIB}/egl/<blob>.so
++ * works. See the definition in hooks.c for why that is worth doing.
++ */
++void *hybris_dlopen_gl_driver(const char *env_name, const char *fallback, int flag);
+ void *hybris_dlsym(void *handle, const char *symbol);
+ int   hybris_dlclose(void *handle);
+ char *hybris_dlerror(void);

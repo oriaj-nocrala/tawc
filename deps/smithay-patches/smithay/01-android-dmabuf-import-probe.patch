@@ -1,0 +1,83 @@
+diff --git a/src/backend/egl/display.rs b/src/backend/egl/display.rs
+index 0585dc652..583dea729 100644
+--- a/src/backend/egl/display.rs
++++ b/src/backend/egl/display.rs
+@@ -127,17 +127,47 @@ pub(super) struct EGLExtensions {
+ 
+ impl EGLExtensions {
+     fn from_display(egl_version: (i32, i32), display: *const c_void) -> Result<Self, Error> {
+-        let extensions = EGLDisplay::get_extensions(egl_version, display)?;
++        let mut extensions = EGLDisplay::get_extensions(egl_version, display)?;
+ 
+         let has_fences = extensions.iter().any(|s| s == "EGL_KHR_fence_sync");
+         let has_native_fences = has_fences && extensions.iter().any(|s| s == "EGL_ANDROID_native_fence_sync");
+         let has_image_base = extensions.iter().any(|s| s == "EGL_KHR_image_base");
+-        let has_import_dmabuf = extensions.iter().any(|s| s == "EGL_EXT_image_dma_buf_import");
+-        let has_import_dmabuf_modifiers = extensions
++        let mut has_import_dmabuf = extensions.iter().any(|s| s == "EGL_EXT_image_dma_buf_import");
++        let mut has_import_dmabuf_modifiers = extensions
+             .iter()
+             .any(|s| s == "EGL_EXT_image_dma_buf_import_modifiers");
+         let has_export_dmabuf = extensions.iter().any(|s| s == "EGL_MESA_image_dma_buf_export");
+ 
++        // Android's libEGL.so (META-EGL) is a wrapper that filters the vendor
++        // driver's EGL_EXTENSIONS against a whitelist, and the dmabuf import
++        // extensions are not on it. The filtering is cosmetic: eglGetProcAddress
++        // still returns the driver's entry points and they work. Trusting the
++        // string alone therefore disables dmabuf import on hardware that
++        // supports it.
++        //
++        // Probe functionally rather than by name -- eglGetProcAddress may
++        // legally return non-null for unsupported functions, so a pointer check
++        // would be a lie of its own. Only if eglQueryDmaBufFormatsEXT actually
++        // answers with a non-empty format list do we conclude the driver can
++        // import. Android-only, so no other platform's capability detection
++        // changes.
++        if cfg!(target_os = "android") && !has_import_dmabuf {
++            if let Some(count) = unsafe { probe_dmabuf_import(display) } {
++                info!(
++                    "EGL_EXT_image_dma_buf_import missing from the extension string but the \
++                     driver reports {} importable formats; enabling dmabuf import",
++                    count
++                );
++                has_import_dmabuf = true;
++                extensions.push("EGL_EXT_image_dma_buf_import".to_string());
++
++                if ffi::egl::QueryDmaBufModifiersEXT::is_loaded() {
++                    has_import_dmabuf_modifiers = true;
++                    extensions.push("EGL_EXT_image_dma_buf_import_modifiers".to_string());
++                }
++            }
++        }
++
+         Ok(Self {
+             extensions,
+ 
+@@ -878,6 +908,27 @@ impl EGLDisplay {
+     }
+ }
+ 
++/// Ask the driver how many dmabuf formats it can import, ignoring what the
++/// extension string claims. Returns `None` if the entry point is unavailable or
++/// the query fails or comes back empty -- in any of those cases the driver has
++/// not demonstrated the capability and the caller must not assume it.
++///
++/// Used to see past Android's META-EGL extension-string filtering; see
++/// [`EGLExtensions::from_display`].
++unsafe fn probe_dmabuf_import(display: *const c_void) -> Option<i32> {
++    if !ffi::egl::QueryDmaBufFormatsEXT::is_loaded() {
++        return None;
++    }
++    let mut num = 0i32;
++    let ok = wrap_egl_call_bool(|| unsafe {
++        ffi::egl::QueryDmaBufFormatsEXT(display, 0, std::ptr::null_mut(), &mut num as *mut _)
++    });
++    match ok {
++        Ok(_) if num > 0 => Some(num),
++        _ => None,
++    }
++}
++
+ fn get_dmabuf_formats(
+     display: &ffi::egl::types::EGLDisplay,
+     extensions: &EGLExtensions,

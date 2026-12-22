@@ -415,8 +415,9 @@ fun depTreeState(vararg deps: String): Provider<String> = providers.exec {
 // per-ABI `buildRustLibrary*` tasks. Pin lives in deps/deps.list.
 val setupSmithayTask = tasks.register<Exec>("setupSmithay") {
     workingDir = tawcRootForSmithay
-    commandLine("scripts/ensure-deps.sh", "smithay")
+    commandLine("scripts/ensure-deps.sh", "--patches", "smithay", "deps/smithay-patches/smithay")
     inputs.file("$tawcRootForSmithay/scripts/ensure-deps.sh")
+    inputs.dir("$tawcRootForSmithay/deps/smithay-patches")
     inputs.file("$tawcRootForSmithay/deps/deps.list")
     inputs.file("$tawcRootForSmithay/scripts/lib/deps.sh")
     outputs.file(smithayCargoToml)
@@ -754,6 +755,7 @@ if ("arm64-v8a" in tawcAbis) {
         //     keep shipping the old .so set; see AGENTS.md "Vendored deps")
         // The output dir snapshot covers the rest.
         inputs.file("$tawcRoot/scripts/build-libhybris.sh")
+        inputs.dir("$tawcRoot/deps/libhybris-patches")
         inputs.file("$tawcRoot/deps/deps.list")
         inputs.file("$tawcRoot/scripts/lib/deps.sh")
         inputs.property("depTreeState", depTreeState("libhybris", "android-headers"))
