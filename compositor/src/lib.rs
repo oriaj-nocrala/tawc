@@ -31,6 +31,7 @@ mod wlegl;
 mod clipboard;
 mod compositor;
 mod desktop;
+mod dmabuf;
 mod render;
 mod scale;
 mod event_loop;

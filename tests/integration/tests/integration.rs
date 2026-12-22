@@ -2,6 +2,7 @@ mod android_integration;
 mod ando;
 mod apps;
 mod cpu_graphics;
+mod dmabuf;
 mod gfxstream;
 mod launcher;
 mod libhybris;

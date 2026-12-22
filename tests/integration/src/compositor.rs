@@ -12,6 +12,8 @@ pub struct CompositorState {
     pub toplevels: u32,
     pub surfaces_wlegl: u32,
     pub surfaces_shm: u32,
+    /// Surfaces whose attached buffer came in over `zwp_linux_dmabuf_v1`.
+    pub surfaces_dmabuf: u32,
     pub frames: u64,
     /// Number of toplevels visible in the last rendered frame.
     /// If this is non-zero while toplevels is zero, the screen shows a stale frame.
@@ -96,6 +98,7 @@ fn parse_compositor_state_payload(payload: &str) -> Option<CompositorState> {
     let mut toplevels = None;
     let mut surfaces_wlegl = None;
     let mut surfaces_shm = None;
+    let mut surfaces_dmabuf = None;
     let mut frames = None;
     let mut rendered_toplevels = None;
     let mut hosts = None;
@@ -121,6 +124,7 @@ fn parse_compositor_state_payload(payload: &str) -> Option<CompositorState> {
                 "toplevels" => toplevels = Some(val.parse().ok()?),
                 "surfaces_wlegl" => surfaces_wlegl = Some(val.parse().ok()?),
                 "surfaces_shm" => surfaces_shm = Some(val.parse().ok()?),
+                "surfaces_dmabuf" => surfaces_dmabuf = Some(val.parse().ok()?),
                 "frames" => frames = Some(val.parse().ok()?),
                 "rendered_toplevels" => rendered_toplevels = Some(val.parse().ok()?),
                 "hosts" => hosts = Some(val.parse().ok()?),
@@ -155,6 +159,7 @@ fn parse_compositor_state_payload(payload: &str) -> Option<CompositorState> {
         toplevels: toplevels?,
         surfaces_wlegl: surfaces_wlegl?,
         surfaces_shm: surfaces_shm?,
+        surfaces_dmabuf: surfaces_dmabuf.unwrap_or_default(),
         frames: frames?,
         rendered_toplevels: rendered_toplevels?,
         hosts: hosts.unwrap_or_default(),

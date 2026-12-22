@@ -4,19 +4,22 @@ ABI ?= aarch64
 DISTRO ?= arch
 SYSROOT := $(REPO)/build/sysroots/$(DISTRO)-$(ABI)
 OUT_ROOT := $(REPO)/build/test-apps/$(DISTRO)-$(ABI)
+NDK_OUT_ROOT := $(REPO)/build/test-apps/android-$(ABI)
 
 ifeq ($(ABI),aarch64)
 ifeq ($(origin CC),default)
 CC := $(or $(TAWC_AARCH64_CC),aarch64-linux-gnu-gcc)
 endif
 NDK_TRIPLE := aarch64-linux-android
-HYBRIS_APPS := tawc-dri-test libhybris-tls-repro
+HYBRIS_APPS := tawc-dri-test libhybris-tls-repro tawc-dmabuf-test tawc-ahb-handle-test tawc-dmabuf-client-test
+NDK_APPS := tawc-app-egl-probe
 else ifeq ($(ABI),x86_64)
 ifeq ($(origin CC),default)
 CC := $(or $(TAWC_X86_64_CC),$(shell command -v x86_64-linux-gnu-gcc >/dev/null 2>&1 && echo x86_64-linux-gnu-gcc || echo gcc))
 endif
 NDK_TRIPLE := x86_64-linux-android
 HYBRIS_APPS :=
+NDK_APPS :=
 else
 $(error Unsupported ABI '$(ABI)')
 endif
@@ -29,6 +32,7 @@ XDG_SHELL_XML := $(WAYLAND_PROTOCOLS_DIR)/stable/xdg-shell/xdg-shell.xml
 TEXT_INPUT_XML := $(WAYLAND_PROTOCOLS_DIR)/unstable/text-input/text-input-unstable-v3.xml
 FRACTIONAL_SCALE_XML := $(WAYLAND_PROTOCOLS_DIR)/staging/fractional-scale/fractional-scale-v1.xml
 XDG_DECORATION_XML := $(WAYLAND_PROTOCOLS_DIR)/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
+LINUX_DMABUF_XML := $(WAYLAND_PROTOCOLS_DIR)/stable/linux-dmabuf/linux-dmabuf-v1.xml
 
 CFLAGS_SYSROOT := --sysroot=$(SYSROOT) -B$(SYSROOT)/usr/lib -L$(SYSROOT)/usr/lib -L$(SYSROOT)/lib -O2 -g
 LDFLAGS_SYSROOT := --sysroot=$(SYSROOT) -Wl,-rpath-link,$(SYSROOT)/usr/lib -Wl,-rpath-link,$(SYSROOT)/usr/lib/hybris
@@ -39,8 +43,10 @@ NDK_ROOT ?= $(or $(ANDROID_NDK_ROOT),$(ANDROID_NDK_HOME),$(ANDROID_HOME)/ndk)
 NDK_BIN_DIR := $(shell if [ -x "$(NDK_ROOT)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(NDK_TRIPLE)29-clang" ]; then echo "$(NDK_ROOT)/toolchains/llvm/prebuilt/linux-x86_64/bin"; else ls -d "$(NDK_ROOT)"/*/toolchains/llvm/prebuilt/linux-x86_64/bin 2>/dev/null | sort -V | tail -n1; fi)
 NDK_CLANG := $(NDK_BIN_DIR)/$(NDK_TRIPLE)29-clang
 
-BASE_APPS := wayland-debug-app x11-debug-app eglx11-test
-APPS := $(BASE_APPS) $(HYBRIS_APPS)
+BASE_APPS := wayland-debug-app x11-debug-app eglx11-test tawc-globals-test
+# NDK_APPS are built with the NDK and run on Android rather than in the rootfs,
+# so they need no sysroot. Set per-ABI above, alongside HYBRIS_APPS.
+APPS := $(BASE_APPS) $(HYBRIS_APPS) $(NDK_APPS)
 
 .PHONY: all clean sysroot $(APPS) adreno-struct-varying
 
@@ -49,11 +55,19 @@ all: $(APPS)
 wayland-debug-app: $(OUT_ROOT)/wayland-debug-app/wayland-debug-app
 x11-debug-app: $(OUT_ROOT)/x11-debug-app/x11-debug-app
 eglx11-test: $(OUT_ROOT)/eglx11-test/eglx11-test
+tawc-globals-test: $(OUT_ROOT)/tawc-globals-test/tawc-globals-test
 tawc-dri-test: $(OUT_ROOT)/tawc-dri-test/tawc-dri-test
+tawc-dmabuf-test: $(OUT_ROOT)/tawc-dmabuf-test/tawc-dmabuf-test
+tawc-dmabuf-client-test: $(OUT_ROOT)/tawc-dmabuf-client-test/tawc-dmabuf-client-test
+tawc-ahb-handle-test: $(OUT_ROOT)/tawc-ahb-handle-test/tawc-ahb-handle-test
+tawc-app-egl-probe: $(NDK_OUT_ROOT)/tawc-app-egl-probe/tawc-app-egl-probe
 libhybris-tls-repro: $(OUT_ROOT)/libhybris-tls-repro/libhybris-tls-repro $(OUT_ROOT)/libhybris-tls-repro/tls_lib.so $(OUT_ROOT)/libhybris-tls-repro/weak_lib.so
 adreno-struct-varying: $(OUT_ROOT)/adreno-struct-varying/adreno-struct-varying
 
 $(OUT_ROOT)/%/:
+	mkdir -p "$@"
+
+$(NDK_OUT_ROOT)/%/:
 	mkdir -p "$@"
 
 sysroot:
@@ -61,7 +75,7 @@ sysroot:
 		"$(REPO)/scripts/build-host-sysroot.sh" "--abi=$(ABI)" "--distro=$(DISTRO)" --profile=full; \
 	fi
 
-$(XDG_SHELL_XML) $(TEXT_INPUT_XML) $(FRACTIONAL_SCALE_XML) $(XDG_DECORATION_XML): | sysroot
+$(XDG_SHELL_XML) $(TEXT_INPUT_XML) $(FRACTIONAL_SCALE_XML) $(XDG_DECORATION_XML) $(LINUX_DMABUF_XML): | sysroot
 	@test -f "$@" || { echo "ERROR: missing $@ after sysroot setup" >&2; exit 1; }
 
 $(OUT_ROOT)/wayland-debug-app/xdg-shell-client-protocol.h: $(XDG_SHELL_XML) | sysroot $(OUT_ROOT)/wayland-debug-app/
@@ -121,6 +135,61 @@ $(HYBRIS_COMMON): | sysroot
 	"$(REPO)/scripts/build-libhybris.sh"
 	mkdir -p "$(SYSROOT)/usr/lib/hybris"
 	cp -a "$(REPO)/build/libhybris-aarch64/install/usr/lib/hybris/." "$(SYSROOT)/usr/lib/hybris/"
+
+$(OUT_ROOT)/tawc-ahb-handle-test/tawc-ahb-handle-test: tawc-ahb-handle-test/tawc-ahb-handle-test.c $(HYBRIS_COMMON) | sysroot $(OUT_ROOT)/tawc-ahb-handle-test/
+	$(CC) $(CFLAGS_SYSROOT) -o "$@" "$<" \
+		-L"$(SYSROOT)/usr/lib/hybris" -Wl,-rpath,/usr/lib/hybris -lhybris-common \
+		-ldl $(LDFLAGS_SYSROOT) -Wall -Wextra
+
+$(OUT_ROOT)/tawc-dmabuf-test/tawc-dmabuf-test: tawc-dmabuf-test/tawc-dmabuf-test.c $(HYBRIS_COMMON) | sysroot $(OUT_ROOT)/tawc-dmabuf-test/
+	$(CC) $(CFLAGS_SYSROOT) -I"$(SYSROOT)/usr/include" -o "$@" "$<" \
+		-L"$(SYSROOT)/usr/lib/hybris" -Wl,-rpath,/usr/lib/hybris \
+		-lEGL -lGLESv2 -lgralloc -lhybris-common \
+		-ldl $(LDFLAGS_SYSROOT) -Wall -Wextra
+
+# Runs on Android, not in the rootfs. Stage it as a jniLib and exec it via the
+# broker so it inherits the app's uid and untrusted_app domain:
+#   cp <this binary> app/src/main/jniLibs/arm64-v8a/libtawc-app-egl-probe.so
+#   scripts/app-build-install.sh --no-launch
+#   scripts/tawc-exec.sh -- <nativeLibraryDir>/libtawc-app-egl-probe.so
+$(NDK_OUT_ROOT)/tawc-app-egl-probe/tawc-app-egl-probe: tawc-app-egl-probe/tawc-app-egl-probe.c | $(NDK_OUT_ROOT)/tawc-app-egl-probe/
+	test -x "$(NDK_CLANG)" || { echo "ERROR: cannot locate Android NDK clang under $(NDK_ROOT)" >&2; exit 1; }
+	"$(NDK_CLANG)" -O2 -g -Wall -Wextra -o "$@" "$<" -lEGL -lGLESv2 -lnativewindow -llog -ldl
+
+$(OUT_ROOT)/tawc-globals-test/tawc-globals-test: tawc-globals-test/tawc-globals-test.c | sysroot $(OUT_ROOT)/tawc-globals-test/
+	$(CC) $(CFLAGS_SYSROOT) -o "$@" "$<" \
+		$$($(PC) --cflags wayland-client) $$($(PC) --libs wayland-client) \
+		$(LDFLAGS_SYSROOT) -Wall -Wextra -Werror
+
+$(OUT_ROOT)/tawc-dmabuf-client-test/xdg-shell-client-protocol.h: $(XDG_SHELL_XML) | sysroot $(OUT_ROOT)/tawc-dmabuf-client-test/
+	wayland-scanner client-header "$<" "$@"
+
+$(OUT_ROOT)/tawc-dmabuf-client-test/xdg-shell-protocol.c: $(XDG_SHELL_XML) | sysroot $(OUT_ROOT)/tawc-dmabuf-client-test/
+	wayland-scanner private-code "$<" "$@"
+
+$(OUT_ROOT)/tawc-dmabuf-client-test/linux-dmabuf-v1-client-protocol.h: $(LINUX_DMABUF_XML) | sysroot $(OUT_ROOT)/tawc-dmabuf-client-test/
+	wayland-scanner client-header "$<" "$@"
+
+$(OUT_ROOT)/tawc-dmabuf-client-test/linux-dmabuf-v1-protocol.c: $(LINUX_DMABUF_XML) | sysroot $(OUT_ROOT)/tawc-dmabuf-client-test/
+	wayland-scanner private-code "$<" "$@"
+
+# Links against libhybris's gralloc: this is the only way to get a dmabuf on a
+# device with no DRM render node. Not linked against EGL/GLESv2 -- the point is
+# the protocol path, and pulling in libhybris EGL would let a failure hide
+# behind the android_wlegl path.
+$(OUT_ROOT)/tawc-dmabuf-client-test/tawc-dmabuf-client-test: tawc-dmabuf-client-test/tawc-dmabuf-client-test.c \
+		$(OUT_ROOT)/tawc-dmabuf-client-test/xdg-shell-client-protocol.h \
+		$(OUT_ROOT)/tawc-dmabuf-client-test/xdg-shell-protocol.c \
+		$(OUT_ROOT)/tawc-dmabuf-client-test/linux-dmabuf-v1-client-protocol.h \
+		$(OUT_ROOT)/tawc-dmabuf-client-test/linux-dmabuf-v1-protocol.c \
+		$(HYBRIS_COMMON) | sysroot $(OUT_ROOT)/tawc-dmabuf-client-test/
+	$(CC) $(CFLAGS_SYSROOT) -I"$(OUT_ROOT)/tawc-dmabuf-client-test" -o "$@" \
+		tawc-dmabuf-client-test/tawc-dmabuf-client-test.c \
+		$(OUT_ROOT)/tawc-dmabuf-client-test/xdg-shell-protocol.c \
+		$(OUT_ROOT)/tawc-dmabuf-client-test/linux-dmabuf-v1-protocol.c \
+		$$($(PC) --cflags wayland-client) $$($(PC) --libs wayland-client) \
+		-L"$(SYSROOT)/usr/lib/hybris" -Wl,-rpath,/usr/lib/hybris -lgralloc -lhybris-common \
+		-ldl $(LDFLAGS_SYSROOT) -std=gnu11 -Wall -Wextra -Werror
 
 $(OUT_ROOT)/tawc-dri-test/tawc-dri-test: tawc-dri-test/tawc-dri-test.c $(HYBRIS_COMMON) | sysroot $(OUT_ROOT)/tawc-dri-test/
 	$(CC) $(CFLAGS_SYSROOT) -o "$@" "$<" \

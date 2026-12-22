@@ -58,6 +58,11 @@ use smithay::wayland::shell::xdg::{
 };
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::renderer::ImportDma;
+use smithay::wayland::dmabuf::{
+    DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
+};
 use smithay::wayland::keyboard_shortcuts_inhibit::{
     KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor,
 };
@@ -139,6 +144,12 @@ pub struct TawcState {
     // Reached by smithay's delegate macro through the
     // `KeyboardShortcutsInhibitHandler` impl.
     pub keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
+    // Reached by smithay's delegate macro through the `DmabufHandler` impl.
+    pub dmabuf_state: DmabufState,
+    // Held to keep zwp_linux_dmabuf_v1 registered. `None` on devices that
+    // cannot back it honestly — see dmabuf::default_feedback.
+    #[allow(dead_code)]
+    pub dmabuf_global: Option<DmabufGlobal>,
     /// CLOCK_MONOTONIC, the clock wp_presentation advertises to clients.
     pub clock: Clock<Monotonic>,
     /// Monotonically increasing frame counter reported in wp_presentation
@@ -337,6 +348,16 @@ impl TawcState {
         // zwp_keyboard_shortcuts_inhibit_manager_v1. tawc has no compositor-level
         // key bindings to inhibit, so every request is granted.
         let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
+        // zwp_linux_dmabuf_v1. Created with default feedback, which is what
+        // makes it a version 5 global — smithay's plain `create_global` is
+        // version 3, and both Xwayland's GLAMOR and KWin's nested backend
+        // check for >= 4. The global is only created when the driver actually
+        // reports importable formats and there is a DRM node to name as the
+        // main device; otherwise clients keep whatever path they already use.
+        let mut dmabuf_state = DmabufState::new();
+        let dmabuf_global = crate::dmabuf::default_feedback(&render.egl_display).map(|feedback| {
+            dmabuf_state.create_global_with_default_feedback::<Self>(&dh, &feedback)
+        });
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "tawc");
         // Advertise only input devices tawc actually has. Android touch
@@ -393,6 +414,8 @@ impl TawcState {
             presentation_state,
             xdg_toplevel_icon_manager,
             keyboard_shortcuts_inhibit_state,
+            dmabuf_state,
+            dmabuf_global,
             clock,
             presentation_seq: 0,
             data_device_state,
@@ -674,7 +697,14 @@ impl TawcState {
             .sync_hosts(&self.hosts, &self.output);
     }
 
-    pub fn attached_buffer_counts(&self) -> (usize, usize) {
+    /// Attached-buffer counts by path, as `(wlegl, shm, dmabuf)`.
+    ///
+    /// Reported through the broker's query-state as `surfaces_wlegl` /
+    /// `surfaces_shm` / `surfaces_dmabuf`. The split mirrors
+    /// `render::surface_kind_for_buffer`, which is what actually picks the
+    /// draw path and the debug tint, so a counter and the pixels on screen
+    /// cannot disagree.
+    pub fn attached_buffer_counts(&self) -> (usize, usize, usize) {
         let mut surfaces = Vec::new();
         for window in self.desktop.windows() {
             window.with_surfaces(|surface, _| {
@@ -686,6 +716,7 @@ impl TawcState {
 
         let mut wlegl = 0;
         let mut shm = 0;
+        let mut dmabuf = 0;
         for surface in surfaces {
             let Some(buffer) = with_renderer_surface_state(&surface, |renderer_state| {
                 renderer_state.buffer().cloned()
@@ -696,11 +727,15 @@ impl TawcState {
             };
             if wlegl::wlegl_buffer_data(&buffer).is_some() {
                 wlegl += 1;
-            } else if matches!(buffer_type(&buffer), Some(BufferType::Shm)) {
-                shm += 1;
+            } else {
+                match buffer_type(&buffer) {
+                    Some(BufferType::Shm) => shm += 1,
+                    Some(BufferType::Dma) => dmabuf += 1,
+                    _ => {}
+                }
             }
         }
-        (wlegl, shm)
+        (wlegl, shm, dmabuf)
     }
 
     pub fn update_wayland_window_metadata(&mut self, toplevel: &ToplevelSurface) {
@@ -929,6 +964,46 @@ impl BufferHandler for TawcState {
     fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {
         // Smithay drops wl_buffer userdata, including any WleglBufferData
         // AHB ref. SHM state is keyed by surface and cleaned up elsewhere.
+    }
+}
+
+impl DmabufHandler for TawcState {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+        // Import eagerly rather than at first draw: the protocol wants
+        // zwp_linux_buffer_params_v1.create to answer created/failed straight
+        // away, and a client that is told "created" for a buffer we cannot
+        // sample would go on to render nothing, silently. Failing here instead
+        // lets the client fall back while it still can.
+        //
+        // The context must be current on this thread for the texture to land in
+        // the right share group; the compositor is single-threaded, so this is
+        // the same context render.rs draws with.
+        let result = unsafe { self.render.renderer.egl_context().make_current() }
+            .map_err(|err| format!("make_current: {err}"))
+            .and_then(|()| {
+                self.render
+                    .renderer
+                    .import_dmabuf(&dmabuf, None)
+                    .map_err(|err| format!("import_dmabuf: {err}"))
+            });
+
+        match result {
+            Ok(_texture) => {
+                // Dropping the texture here is deliberate: this import is a
+                // validity check. GlesRenderer keeps its own dmabuf cache keyed
+                // by the Dmabuf, so the draw-time import is a cache hit rather
+                // than a second EGLImage.
+                let _ = notifier.successful::<TawcState>();
+            }
+            Err(err) => {
+                warn!("dmabuf: rejecting client buffer: {err}");
+                notifier.failed();
+            }
+        }
     }
 }
 

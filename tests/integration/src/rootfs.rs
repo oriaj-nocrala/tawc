@@ -59,6 +59,21 @@ pub fn ensure_wayland_debug_app() -> io::Result<String> {
     ))
 }
 
+/// `tawc-globals-test` — lists the compositor's registry globals and
+/// asserts minimum versions. Takes `<interface>:<minversion>` arguments.
+pub fn ensure_tawc_globals_test() -> io::Result<String> {
+    static BIN: OnceLock<io::Result<String>> = OnceLock::new();
+    memoized(&BIN, || check_rootfs_app("tawc-globals-test"))
+}
+
+/// `tawc-dmabuf-client-test` — gralloc buffer submitted over
+/// `zwp_linux_dmabuf_v1`. aarch64 only: it needs libhybris's gralloc, which
+/// is the only dmabuf source on a device with no DRM render node.
+pub fn ensure_tawc_dmabuf_client_test() -> io::Result<String> {
+    static BIN: OnceLock<io::Result<String>> = OnceLock::new();
+    memoized(&BIN, || check_rootfs_app("tawc-dmabuf-client-test"))
+}
+
 /// `tawc-dri-test` — TAWC-DRI Phase 1 round-trip client.
 pub fn ensure_tawc_dri_test() -> io::Result<String> {
     static BIN: OnceLock<io::Result<String>> = OnceLock::new();

@@ -70,6 +70,7 @@ const TINT_EDGE_FADE: f32 = 0.10;
 #[derive(Clone, Copy, Debug)]
 enum SurfaceKind {
     Shm,
+    Dmabuf,
     Wlegl(BufferOrigin),
 }
 
@@ -80,6 +81,7 @@ impl SurfaceKind {
     fn tint_color(self) -> [f32; 3] {
         match self {
             SurfaceKind::Shm => [1.0, 0.0, 1.0], // magenta — software fallback path
+            SurfaceKind::Dmabuf => [1.0, 0.6, 0.0], // orange — zwp_linux_dmabuf_v1
             SurfaceKind::Wlegl(BufferOrigin::Hybris) => [0.5, 1.0, 0.0], // lime — libhybris/AHB
             #[cfg(feature = "gfxstream")]
             SurfaceKind::Wlegl(BufferOrigin::Gfxstream) => [0.0, 1.0, 1.0], // cyan — gfxstream/AHB
@@ -400,6 +402,10 @@ fn surface_kind_for_buffer(buffer: &WlBuffer) -> (SurfaceKind, bool) {
         Some(BufferType::Shm) => {
             (SurfaceKind::Shm, false)
         }
+        // Opacity is left to the format's alpha channel rather than forced:
+        // unlike the wlegl path we have no gralloc format to consult, and
+        // claiming opacity for a buffer that has alpha loses blending.
+        Some(BufferType::Dma) => (SurfaceKind::Dmabuf, false),
         _ => (SurfaceKind::Shm, false),
     }
 }

@@ -605,7 +605,7 @@ pub fn run(
                 .values()
                 .filter(|h| h.egl_surface.is_some())
                 .count();
-            let (surfaces_wlegl, surfaces_shm) = data.attached_buffer_counts();
+            let (surfaces_wlegl, surfaces_shm, surfaces_dmabuf) = data.attached_buffer_counts();
             let x11_surfaces_with_host = data
                 .x11_surfaces
                 .iter()
@@ -618,11 +618,12 @@ pub fn run(
                 .collect::<Vec<_>>()
                 .join(",");
             let payload = format!(
-                "clients={} toplevels={} surfaces_wlegl={} surfaces_shm={} frames={} rendered_toplevels={} hosts={} bound_hosts={} xwayland_running={} xwayland_pids={} x11_surfaces={} x11_surfaces_with_host={} wlegl_create_buffer_total={} wlegl_import_texture_total={} wlegl_buffer_destroy_total={} last_wlegl_width={} last_wlegl_height={} last_wlegl_format={} output_scale={:.2} output_physical_w={} output_physical_h={} output_logical_w={} output_logical_h={}",
+                "clients={} toplevels={} surfaces_wlegl={} surfaces_shm={} surfaces_dmabuf={} frames={} rendered_toplevels={} hosts={} bound_hosts={} xwayland_running={} xwayland_pids={} x11_surfaces={} x11_surfaces_with_host={} wlegl_create_buffer_total={} wlegl_import_texture_total={} wlegl_buffer_destroy_total={} last_wlegl_width={} last_wlegl_height={} last_wlegl_format={} output_scale={:.2} output_physical_w={} output_physical_h={} output_logical_w={} output_logical_h={}",
                 clients,
                 toplevel_count(data),
                 surfaces_wlegl,
                 surfaces_shm,
+                surfaces_dmabuf,
                 data.frame_count,
                 data.last_rendered_toplevels,
                 data.hosts.len(),

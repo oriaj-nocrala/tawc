@@ -267,11 +267,11 @@ build_and_deploy_test_apps() {
 
     # shellcheck source=../scripts/lib/tawc-scratch.sh
     source "$ROOT_DIR/scripts/lib/tawc-scratch.sh"
-    APPS=(wayland-debug-app x11-debug-app eglx11-test)
+    APPS=(wayland-debug-app x11-debug-app eglx11-test tawc-globals-test)
     if [ "$BUILD_ABI" = "aarch64" ]; then
-        APPS+=(tawc-dri-test libhybris-tls-repro)
+        APPS+=(tawc-dri-test libhybris-tls-repro tawc-dmabuf-client-test)
     else
-        echo "=== Skipping tawc-dri-test, libhybris-tls-repro on $BUILD_ABI (need libhybris, aarch64-only) ==="
+        echo "=== Skipping tawc-dri-test, libhybris-tls-repro, tawc-dmabuf-client-test on $BUILD_ABI (need libhybris, aarch64-only) ==="
     fi
     for app in "${APPS[@]}"; do
         copy_test_app "$app"
